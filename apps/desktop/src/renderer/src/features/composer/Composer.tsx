@@ -1,3 +1,5 @@
+import { usePreferSteer } from "../../lib/follow-up-behavior";
+import { isPlatformPrimaryAccel } from "../../lib/keyboard-accel";
 import { parseArtifactSlashCommand } from "@pwragent/shared/artifact-review";
 import { useAccessReset } from "./CyberAccess";
 import { cyberProgramStanding, isDaybreak, isRetiredDaybreakAlias, modelCyberPrograms, reviewCyberProgram, type CyberAccessProgram } from "@pwragent/shared/codex-daybreak";
@@ -90,6 +92,7 @@ import {
 } from "../../../../shared/pull-request-review";
 import { hydrateComposerDraft } from "./composer-draft-hydration";
 import { findSharedSkillNames, isSharedSkillName } from "@pwragent/shared/skill-origin";
+import { isPendingTurnId } from "@pwragent/shared/turn-placeholder";
 import { resolveComposerThreadDestinations } from "./composer-thread-references";
 import { contextWindowMoonFace } from "./context-window-moon";
 import {
@@ -532,10 +535,13 @@ import {
 } from "./useComposerDraftStore";
 import { useComposerMentionSources } from "./useComposerMentionSources";
 import {
-  formatQueueShortcut,
-  formatSteerShortcut,
-  isSteerShortcut,
-  useQueueSteerTooltip,
+  COMMAND_NEEDS_OWN_TURN,
+  describeSendDelivery,
+  formatEnterShortcut,
+  formatModifiedEnterShortcut,
+  resolveEnterDelivery,
+  TURN_NOT_IDENTIFIED,
+  useSendDeliveryTooltip,
 } from "./steer-shortcut";
 import { useComposerPopoverClamp } from "./useComposerPopoverClamp";
 import {
@@ -4206,7 +4212,8 @@ function useComposerController(props: ComposerProps) {
     );
     const queuedAutoReleaseAttemptIdRef = useRef<string | undefined>(undefined);
     const queueCurrentDraftInFlightRef = useRef(false);
-    const pendingSteerCreationInFlightRef = useRef(false);
+    // The thread whose steer is being prepared. Switching threads keeps it.
+    const pendingSteerCreationInFlightRef = useRef<string>(undefined);
     const turnPayloadPreparationInFlightRef = useRef(false);
     const [pendingSteer, setPendingSteerState] = useState<
       PendingSteerDraft | undefined
@@ -10454,7 +10461,9 @@ function useComposerController(props: ComposerProps) {
     | Promise<PendingSteerDraft | undefined>
     | undefined => {
     const turnId = expectedTurnId;
-    if (pendingSteerCreationInFlightRef.current) {
+    // One steer at a time. Refuse before reading any files: Enter waits for
+    // that read, and this one could not go in.
+    if (pendingSteerCreationInFlightRef.current || pendingSteer) {
       return undefined;
     }
     if (
@@ -10473,7 +10482,7 @@ function useComposerController(props: ComposerProps) {
       return undefined;
     }
 
-    pendingSteerCreationInFlightRef.current = true;
+    pendingSteerCreationInFlightRef.current = expectedScopeKey;
     const inputOrPayload = buildQueuedTurnPayload(pending);
     const complete = (
       input: AppServerTurnInputItem[],
@@ -10501,14 +10510,14 @@ function useComposerController(props: ComposerProps) {
         setPendingSteer(accepted);
         return accepted;
       } finally {
-        pendingSteerCreationInFlightRef.current = false;
+        pendingSteerCreationInFlightRef.current = undefined;
       }
     };
     if (isPromiseLike(inputOrPayload)) {
       return inputOrPayload.then(
         (payload) => complete(payload.input),
         () => {
-          pendingSteerCreationInFlightRef.current = false;
+          pendingSteerCreationInFlightRef.current = undefined;
           return undefined;
         },
       );
@@ -10561,6 +10570,14 @@ function useComposerController(props: ComposerProps) {
           expectedTurnId,
           expectedScopeKey,
         );
+      } else if (
+        activeTurnIdRef.current !== expectedTurnId
+        && activeComposerScopeKeyRef.current === expectedScopeKey
+      ) {
+        // The turn ended while this read its files. The draft is still here,
+        // so it goes as an ordinary send: it starts a turn, or queues behind
+        // the next one.
+        void submitTurnRef.current("default");
       }
     };
     if (isPromiseLike(created)) {
@@ -10635,10 +10652,21 @@ function useComposerController(props: ComposerProps) {
     preserveCancelledQueuedTurnInScope(scopeKey, queued);
   };
 
+  /** The running turn still has the placeholder id, so no steer can name it. */
+  const activeTurnIsUnnamed = (): boolean => Boolean(
+    props.thread && activeTurnIdRef.current
+    && isPendingTurnId(props.thread.id, activeTurnIdRef.current),
+  );
+
   const steerQueuedTurn = async (queued: QueuedTurnDraft): Promise<void> => {
     const expectedTurnId = activeTurnIdRef.current;
     const expectedScopeKey = composerScopeKey;
     if (!expectedTurnId) {
+      return;
+    }
+    if (activeTurnIsUnnamed()) {
+      // Leave it queued. Steering cancels its queue entry first.
+      setSendError(`${TURN_NOT_IDENTIFIED}. Try again in a moment.`);
       return;
     }
     let contentHash: string | undefined;
@@ -10730,7 +10758,7 @@ function useComposerController(props: ComposerProps) {
 
     if (shouldQueueThreadSubmit()) {
       const turnId = activeTurnIdRef.current;
-      if (busyBehavior !== "queue" && turnId && supportsSteering && !pendingSteer) {
+      if (busyBehavior !== "queue" && turnId && !activeTurnIsUnnamed() && supportsSteering && !pendingSteer) {
         const created = createPendingSteer(reply, turnId, composerScopeKey);
         const pending = isPromiseLike(created) ? await created : created;
         if (pending) {
@@ -10826,7 +10854,13 @@ function useComposerController(props: ComposerProps) {
       return;
     }
     const reviewCommand = parsedReviewCommand;
-    if (turnPayloadPreparationInFlightRef.current || sendPreparationRef.current) {
+    // A steer reads its attachments before it takes the draft, so the draft is
+    // still here. Another Enter must not send the same message a second time.
+    if (
+      turnPayloadPreparationInFlightRef.current
+      || sendPreparationRef.current
+      || pendingSteerCreationInFlightRef.current === composerScopeKey
+    ) {
       return;
     }
     if (
@@ -10909,6 +10943,8 @@ function useComposerController(props: ComposerProps) {
     if (shouldQueueThreadSubmit()) {
       if (
         activeTurnIdRef.current
+        // A turn without its real id cannot be named, so the message queues.
+        && !activeTurnIsUnnamed()
         && (mode === "steer" || mode === "interrupt")
       ) {
         const steering = steerCurrentDraft(
@@ -12646,6 +12682,8 @@ function useComposerController(props: ComposerProps) {
     scheduleToggleVisible,
     effectiveScheduledSendAt,
     submitButtonLabel,
+    preferSteer,
+    steerFirst,
     forkInlineHint,
     forkInlineCompletion,
     commandChip,
@@ -13262,11 +13300,6 @@ function useComposerController(props: ComposerProps) {
       && autocompleteKind !== "slash" && goalControls.state?.supported
       ? GOAL_ARGUMENT_HINT
       : providerCommandInlineHint;
-    // Queue is the primary mid-turn; the steer chord is its keyboard-only
-    // sibling, so the button is where it gets named.
-    const submitButtonSteerHint =
-      submitButtonLabel === "Queue" && Boolean(activeTurnId) && supportsSteering;
-    const submitTooltip = useQueueSteerTooltip(submitButtonSteerHint, submitButtonLabel);
     // Mid-turn the send menu also names how this message can meet the running
     // turn. Steer stays listed where the provider or model cannot do it,
     // dimmed with the reason, so the menu explains the gap. Interrupt is
@@ -13283,8 +13316,13 @@ function useComposerController(props: ComposerProps) {
     const turnBackendLabel = props.thread
       ? formatBackendLabel(props.thread.source, props.backends)
       : "This agent";
+    // A steer names its turn. Until the provider has named this one, the owner
+    // would hold the message as if the turn had ended.
+    const turnNotIdentified = Boolean(
+      props.thread && activeTurnId && isPendingTurnId(props.thread.id, activeTurnId),
+    );
     const steerUnavailableReason = supportsSteering
-      ? undefined
+      ? turnNotIdentified ? TURN_NOT_IDENTIFIED : undefined
       : backend?.capabilities.steerTurn
         ? `${selectedModelOption?.label ?? selectedModelOption?.id ?? "This model"} can't take messages mid-turn`
         : `${turnBackendLabel} can't take messages mid-turn`;
@@ -13299,6 +13337,31 @@ function useComposerController(props: ComposerProps) {
     const pendingSteerReason = pendingSteer
       ? "Another message is already steering in"
       : undefined;
+    const preferSteer = usePreferSteer();
+    const canSteerNow = turnSendActionsVisible && !steerUnavailableReason && !pendingSteer;
+    // Plan needs a turn of its own, so a draft with Plan on queues. Steer is
+    // still in the menu, where choosing it gives Plan up knowingly.
+    const planNeedsOwnTurn = planModeEnabled && supportsPlanMode;
+    // An agent runs a command only from the start of a prompt. Mid-turn it
+    // would read as text, or cut the running work off.
+    const commandNeedsOwnTurn = Boolean(commandChip);
+    const steerFirst =
+      preferSteer === true && canSteerNow && !effectiveScheduledSendAt
+      && !planNeedsOwnTurn && !commandNeedsOwnTurn;
+    const submitTooltip = useSendDeliveryTooltip(
+      describeSendDelivery({
+        canSteer: canSteerNow,
+        preferSteer,
+        steerFirst,
+        steerBlockedReason: turnSendActionsVisible
+          ? steerUnavailableReason
+            ?? pendingSteerReason
+            ?? (planNeedsOwnTurn ? "Plan mode starts its own turn" : undefined)
+            ?? (commandNeedsOwnTurn ? COMMAND_NEEDS_OWN_TURN : undefined)
+          : undefined,
+      }),
+      submitButtonLabel,
+    );
     const launchpadWorkspaceOptions = props.launchpad
       ? buildLaunchpadWorkspaceOptions(props.launchpad, props.directory)
       : [];
@@ -14112,7 +14175,12 @@ function useComposerController(props: ComposerProps) {
 
         if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
           event.preventDefault();
-          void submitTurn(isSteerShortcut(event) ? "steer" : "default", {
+          const delivery = resolveEnterDelivery({
+            accel: isPlatformPrimaryAccel(event),
+            canSteer: steerFirst,
+            preferSteer,
+          });
+          void submitTurn(delivery === "steer" ? "steer" : "default", {
             restoreComposerFocus: true,
           });
         }
@@ -14365,6 +14433,8 @@ function useComposerController(props: ComposerProps) {
       scheduleToggleVisible,
       effectiveScheduledSendAt,
       submitButtonLabel,
+      preferSteer,
+      steerFirst,
       forkInlineHint,
       forkInlineCompletion,
       commandChip,
@@ -18083,7 +18153,7 @@ function useComposerController(props: ComposerProps) {
                 ) : (
                   <ArrowUpIcon aria-hidden="true" size={14} />
                 )}
-                <span className="composer__send-label">{submitButtonLabel}</span>
+                <span className="composer__send-label">{steerFirst ? "Steer" : submitButtonLabel}</span>
               </button>
               {submitTooltip.tooltipNode}
             </div>
@@ -18120,7 +18190,10 @@ function useComposerController(props: ComposerProps) {
                       shortcut={
                         steerUnavailableReason ?? pendingSteerReason
                           ? undefined
-                          : formatSteerShortcut()
+                          : steerFirst
+                            ? formatEnterShortcut()
+                            // With a scheduled send armed, neither key steers.
+                            : preferSteer === false ? formatModifiedEnterShortcut() : undefined
                       }
                       onSelect={() => {
                         setScheduleMenuOpen(false);
@@ -18155,7 +18228,7 @@ function useComposerController(props: ComposerProps) {
                     <ComposerSendMenuItem
                       description="Behind any messages already queued"
                       label="Queue"
-                      shortcut={formatQueueShortcut()}
+                      shortcut={steerFirst ? formatModifiedEnterShortcut() : formatEnterShortcut()}
                       onSelect={() => {
                         setScheduleMenuOpen(false);
                         void submitTurn("default", { restoreComposerFocus: true });
@@ -18650,7 +18723,7 @@ function useComposerController(props: ComposerProps) {
             if (isReviewComposerOpen) {
               void submitConfiguredReviewComposer();
             } else {
-              void submitTurn();
+              void submitTurn(steerFirst ? "steer" : "default");
             }
           }}
         >
