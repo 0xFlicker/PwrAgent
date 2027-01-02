@@ -114,6 +114,7 @@ import {
   type ReactNode,
 } from "react";
 import { BrandLockup } from "../chrome/BrandLockup";
+import { AlertCircleIcon } from "../../icons/AlertCircleIcon";
 import { CloseIcon } from "../../icons/CloseIcon";
 import { useDismissableLayer } from "../../lib/useDismissableLayer";
 import { useViewportTooltip } from "../../lib/useViewportTooltip";
@@ -966,6 +967,11 @@ export function SettingsScreen(props: {
                           {groupSettingsNavChildren(children).map((group, groupIndex) => {
                             const rows = group.children.map((child) => {
                               const childActive = childHoldsRoute(child);
+                              const warnIcon = child.dot === "warn";
+                              const warnTitle =
+                                warnIcon && child.chip
+                                  ? `${child.label}: ${child.chip.charAt(0).toUpperCase()}${child.chip.slice(1)}`
+                                  : undefined;
                               return (
                                 <button
                                   key={child.key}
@@ -973,22 +979,38 @@ export function SettingsScreen(props: {
                                   className={`settings-nav__subbutton${
                                     childActive ? " is-active" : ""
                                   }`}
+                                  title={warnTitle}
                                   type="button"
                                   onClick={() => openRoute(item.id, child.sub)}
                                 >
                                   {child.dot ? (
-                                    <span
-                                      aria-hidden="true"
-                                      className={`settings-nav__subdot settings-nav__subdot--${child.dot}`}
-                                    />
+                                    warnIcon ? (
+                                      <span
+                                        aria-hidden="true"
+                                        className="settings-nav__subdot settings-nav__subdot--warn settings-nav__subdot--icon"
+                                      >
+                                        <AlertCircleIcon size={12} />
+                                      </span>
+                                    ) : (
+                                      <span
+                                        aria-hidden="true"
+                                        className={`settings-nav__subdot settings-nav__subdot--${child.dot}`}
+                                      />
+                                    )
                                   ) : null}
                                   <span className="settings-nav__sublabel">
                                     {child.label}
                                   </span>
                                   {child.chip ? (
-                                    <span className="settings-nav__subchip">
-                                      {child.chip}
-                                    </span>
+                                    warnIcon ? (
+                                      <span className="settings-nav__sr-only">
+                                        {child.chip}
+                                      </span>
+                                    ) : (
+                                      <span className="settings-nav__subchip">
+                                        {child.chip}
+                                      </span>
+                                    )
                                   ) : null}
                                 </button>
                               );

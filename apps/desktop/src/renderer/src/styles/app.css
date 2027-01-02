@@ -19279,6 +19279,7 @@ button.stack-display__thread,
    so `width: auto` collapses this row to its label instead of filling
    the clip. */
 .settings-nav__subbutton {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -19372,19 +19373,34 @@ button.stack-display__thread,
   background: var(--status-warning);
 }
 
+.settings-nav__subdot--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  margin: 0 -3px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--status-warning-text);
+}
+
 .settings-nav__subdot--bad {
   background: var(--status-error);
 }
 
 .settings-nav__sublabel {
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: 4ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .settings-nav__subchip {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
   margin-left: auto;
   padding: 1px 6px;
   border: 1px solid var(--border-subtle);
@@ -19393,7 +19409,22 @@ button.stack-display__thread,
   font-size: 9px;
   font-weight: 650;
   letter-spacing: 0.06em;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.settings-nav__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* One labeled category of sections (`role="group"`, named by its

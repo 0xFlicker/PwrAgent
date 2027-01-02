@@ -11296,14 +11296,60 @@ describe("SettingsScreen", () => {
     expect(claudeButton()).toHaveTextContent("not installed");
     rerender(view({ executable: "/fixture/claude", authStatus: "unknown" }));
     expect(claudeButton().querySelector(".settings-nav__subdot--warn")).not.toBeNull();
+    expect(claudeButton().querySelector(".settings-nav__subdot--icon")).not.toBeNull();
+    expect(claudeButton().querySelector(".settings-nav__subchip")).toBeNull();
+    expect(claudeButton()).toHaveAttribute("title", "Claude: Check failed");
     expect(claudeButton()).toHaveTextContent("check failed");
     rerender(view({ executable: "/fixture/claude", authStatus: "sign-in-required" }));
     expect(claudeButton().querySelector(".settings-nav__subdot--warn")).not.toBeNull();
+    expect(claudeButton().querySelector(".settings-nav__subdot--icon")).not.toBeNull();
+    expect(claudeButton().querySelector(".settings-nav__subchip")).toBeNull();
+    expect(claudeButton()).toHaveAttribute("title", "Claude: Sign in");
     expect(claudeButton()).toHaveTextContent("sign in");
     rerender(view({ executable: "/fixture/claude", authStatus: "signed-in", authMethod: "api-key" }));
     expect(claudeButton().querySelector(".settings-nav__subdot--ok")).not.toBeNull();
     expect(claudeButton().querySelector(".settings-nav__subchip")).toBeNull();
     expect(listBackends).not.toHaveBeenCalled();
+  });
+
+  it("uses a warning icon instead of a wide chip on warning AI provider nav rows so labels stay visible", async () => {
+    const listAcpAgents = vi.fn<NonNullable<DesktopApi["listAcpAgents"]>>(async () => ({
+      fetchedAt: 1,
+      entries: [
+        {
+          backendId: "acp:grok",
+          registryId: "grok",
+          name: "Grok",
+          authors: ["xAI"],
+          distributionKind: "local",
+          distributionSource: "grok agent stdio",
+          installable: true,
+          installed: true,
+          installStatus: "installed",
+          authStatus: "not-required",
+          verificationStatus: "not-applicable",
+          version: "1.0.69",
+          unavailableReason: "Grok CLI v1.0.69 is older than the minimum supported version 1.0.70.",
+          lastDiscoveryError: "Grok CLI v1.0.69 is older than the minimum supported version 1.0.70.",
+        },
+      ],
+    }));
+    render(
+      <SettingsScreen
+        initialSection="models"
+        settings={createSettingsState()}
+        desktopApi={{ listAcpAgents } as unknown as DesktopApi}
+        onClose={() => undefined}
+      />,
+    );
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    const grokButton = await within(nav).findByRole("button", {
+      name: /^Grok.*action required/,
+    });
+    expect(grokButton.querySelector(".settings-nav__sublabel")?.textContent).toBe("Grok");
+    expect(grokButton.querySelector(".settings-nav__subdot--warn.settings-nav__subdot--icon svg")).not.toBeNull();
+    expect(grokButton.querySelector(".settings-nav__subchip")).toBeNull();
+    expect(grokButton).toHaveAttribute("title", "Grok: Action required");
   });
 
   it("relogs and removes MCP servers from the Plugins settings pane", async () => {
